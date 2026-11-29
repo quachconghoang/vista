@@ -55,8 +55,9 @@ Guidelines:
 ## Python environment
 
 - Target Python 3.12.
-- Use Miniforge and the `vista` Conda environment.
-- Do not install packages into the Conda base environment.
+- Try the system Python environment first; use a Python `venv` with pip
+  only as a later alternative.
+- Install pip packages in a virtual environment rather than system Python.
 - Do not modify the system Python installation.
 - NVIDIA VPI Python bindings may require system Python.
 - Do not install or upgrade dependencies without approval.

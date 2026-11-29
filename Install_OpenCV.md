@@ -6,19 +6,19 @@ GStreamer, and Python bindings.
 
 Choose **one** Python installation target:
 
-| | A — System Python | B — Conda `vista` (currently broken) |
+| | A — System Python | B — Python `venv` + pip |
 | --- | --- | --- |
-| Python | `/usr/bin/python3` (3.12) | New Conda environment, Python 3.12 |
-| NumPy | APT/system | Installed inside `vista` |
-| OpenCV C++ install | `/usr/local` | `$CONDA_PREFIX` |
-| OpenCV Python install | `/usr/local/lib/python3.12/dist-packages` | `$CONDA_PREFIX/lib/python3.12/site-packages` |
-| VPI 4.1 | APT Python binding | Optional link to the system binding, with ABI testing |
-| ROS 2 | Potentially sees new OpenCV via `/usr/local` | Unavailable while option B is broken |
+| Python | `/usr/bin/python3` (3.12) | Virtual environment created from `/usr/bin/python3` |
+| NumPy | APT/system | Installed in the virtual environment with pip |
+| OpenCV C++ install | `/usr/local` | `$OPENCV_VENV` |
+| OpenCV Python install | `/usr/local/lib/python3.12/dist-packages` | `$OPENCV_VENV/lib/python3.12/site-packages` |
+| VPI 4.1 | APT Python binding | Keep on system Python unless a compatible venv binding is installed |
+| ROS 2 | May see new OpenCV via `/usr/local` | Python packages are isolated; native dependencies remain system libraries |
 
-**Conda option B is currently marked as broken; use option A.** The Conda
-environment may conflict with the system APT libraries used by this build.
-Do not run both builds in the same CMake build directory. `/usr/local` can
-take precedence over APT OpenCV when ROS 2 uses system Python.
+Try **A — System Python** first. Use **B** when Python-package isolation is
+needed. A `venv` isolates Python packages, not system native libraries such
+as GStreamer, GTK, and FFmpeg. Use separate build directories and do not mix
+the two OpenCV builds.
 
 ## Existing host configuration to verify
 
@@ -48,7 +48,7 @@ These commands change Ubuntu packages **only if you choose to execute them**:
 sudo apt update
 sudo apt install --no-install-recommends \
   build-essential gcc-13 g++-13 cmake ninja-build pkg-config git ca-certificates \
-  python3-dev python3-numpy \
+  python3-dev python3-numpy python3-venv \
   libjpeg-dev libpng-dev libtiff-dev \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
   libgtk-3-dev libtbb-dev \
@@ -132,16 +132,14 @@ not prove the hardware feature initializes successfully.
 
 ## 4. Choose the Python target
 
-Use **A — System Python** for now. **B — Conda `vista` is currently broken**
-and is retained below for reference only; do not follow its setup or install
-steps until the environment conflict is resolved.
+Try **A — System Python** first. Choose **B — Python `venv` + pip** if a
+separate Python package environment is needed.
 
 ### A. System Python 3.12
 
-Deactivate Conda for this branch; use a fresh shell if necessary:
+Use a fresh shell or ensure no other Python virtual environment is active:
 
 ```bash
-conda deactivate  # only if currently inside a Conda environment
 export OPENCV_BUILD="$OPENCV_WORK/build-system"
 export OPENCV_INSTALL_PREFIX=/usr/local
 export OPENCV_PYTHON=/usr/bin/python3
@@ -154,64 +152,50 @@ This retains APT OpenCV in `/usr/lib/python3/dist-packages`, but **may shadow
 it for ROS 2 Python processes** because `/usr/local` often has higher import
 priority. Inspect ROS dependencies and the install manifest before choosing A.
 
-### B. Conda `vista` — currently broken; reference only
+### B. Python `venv` + pip
 
-The following commands are disabled because this path may conflict with system
-libraries. Do not uncomment or run them until option B is fixed.
-
-```bash
-# Disabled: conda create -n vista -c conda-forge python=3.12 numpy ninja cmake pkg-config -y
-# Disabled: conda activate vista
-# Disabled: python -c 'import sys, numpy; print(sys.executable, numpy.__version__)'
-```
-
-Reference checks for an existing environment and OpenCV packages:
+Create a dedicated virtual environment using system Python. Choose a new path
+if this environment already exists; do not overwrite an environment containing
+work you need to keep:
 
 ```bash
-# Disabled: conda list | grep -i opencv || true
-# Disabled: python -m pip list | grep -i opencv || true
+export OPENCV_VENV="$HOME/.venvs/opencv-cuda"
+mkdir -p "$HOME/.venvs"
+/usr/bin/python3 -m venv "$OPENCV_VENV"
+source "$OPENCV_VENV/bin/activate"
+python -m pip install numpy
+python -c 'import sys, numpy; print(sys.executable, numpy.__version__)'
 ```
+
+Do not install an OpenCV wheel into this environment; the OpenCV Python module
+will be installed from the source build below. Check for an existing OpenCV
+package first:
 
 ```bash
-# Disabled: export OPENCV_BUILD="$OPENCV_WORK/build-vista"
-# Disabled: export OPENCV_INSTALL_PREFIX="$CONDA_PREFIX"
-# Disabled: export OPENCV_PYTHON="$CONDA_PREFIX/bin/python"
-# Disabled: export OPENCV_PYTHON_INCLUDE="$(python -c 'import sysconfig; print(sysconfig.get_path("include"))')"
-# Disabled: export OPENCV_PYTHON_INSTALL="$CONDA_PREFIX/lib/python3.12/site-packages"
-# Disabled: export OPENCV_NUMPY_INCLUDE="$(python -c 'import numpy; print(numpy.get_include())')"
+python -m pip list | grep -i opencv || true
 ```
 
-These reference settings point CMake at **Conda Python and NumPy**, while the
-GStreamer/GTK/FFmpeg development libraries are from Ubuntu APT. Mixing Conda
-GLib or FFmpeg libraries with APT-provided GStreamer at runtime can cause
-symbol/version conflicts.
-
-**VPI is optional for the OpenCV build.** The following Conda integration
-steps are disabled while option B is broken:
+Set the target paths while the virtual environment is active:
 
 ```bash
-# Disabled: python -c 'import sys; assert sys.version_info[:2] == (3, 12)'
-# Disabled: ls -l /usr/lib/python3/dist-packages/vpi.cpython-312-x86_64-linux-gnu.so
+export OPENCV_BUILD="$OPENCV_WORK/build-venv"
+export OPENCV_INSTALL_PREFIX="$OPENCV_VENV"
+export OPENCV_PYTHON="$OPENCV_VENV/bin/python"
+export OPENCV_PYTHON_INCLUDE="$(python -c 'import sysconfig; print(sysconfig.get_path("include"))')"
+export OPENCV_PYTHON_INSTALL="$(python -c 'import sysconfig; print(sysconfig.get_path("platlib"))')"
+export OPENCV_NUMPY_INCLUDE="$(python -c 'import numpy; print(numpy.get_include())')"
 ```
 
-Reference only; do not create the symlink for option B until the environment
-conflict is resolved:
-
-```bash
-# Disabled: test ! -e "$OPENCV_PYTHON_INSTALL/vpi.cpython-312-x86_64-linux-gnu.so" && \
-#   ln -s /usr/lib/python3/dist-packages/vpi.cpython-312-x86_64-linux-gnu.so \
-#     "$OPENCV_PYTHON_INSTALL/vpi.cpython-312-x86_64-linux-gnu.so"
-# Disabled: python -c 'import vpi; print(vpi.__version__, vpi.__file__)'
-```
-
-A symlink is **not** a compatibility guarantee: VPI requires its installed
-native runtime, and incompatibilities with Conda's libraries or NumPy remain
-possible.
+The venv isolates Python packages, but uses the system Python headers and
+Ubuntu APT development libraries. Native libraries remain shared with the
+system. VPI is optional; keep its APT binding on system Python unless a
+compatible binding is installed and tested inside the venv. Do not symlink
+the system VPI extension into the venv.
 
 ## 5. Configure the selected build
 
-Run this section **after** choosing A, in the same terminal. Explicitly use
-the system CMake to limit accidental Conda toolchain mixing:
+Run this section **after** choosing A or B, in the same terminal. Use the
+system CMake and compilers; the selected Python target is provided separately:
 
 ```bash
 set -o pipefail
@@ -261,8 +245,8 @@ Do **not** proceed merely because CMake exited successfully. Check the summary:
 - CUDA optical flow and `cudacodec` enabled, with codec headers/libraries found.
 - `Video I/O: FFMPEG: YES` and **`GStreamer: YES`**.
 - Python interpreter, include directory, NumPy include, and installation path
-  match the selected target. If CMake picked system Python for the Conda build,
-  use a **new** build directory after correcting detection.
+  match the selected target. If any Python path is incorrect, correct it and
+  configure again using that target's separate build directory.
 
 ```bash
 grep -E 'CMAKE_INSTALL_PREFIX:|OPENCV_PYTHON3_INSTALL_PATH:|WITH_GSTREAMER:|WITH_CUDA:' \
@@ -293,13 +277,13 @@ PY
 ```
 
 Inspect likely install destinations and any existing package **before**
-installing. Source installation is not tracked by pip, Conda or APT:
+installing. Files installed directly by CMake are not tracked by pip or APT:
 
 ```bash
 ls -ld "$OPENCV_PYTHON_INSTALL"/cv2* 2>/dev/null || true
 ```
 
-Use option A's install commands:
+Choose the install command matching the selected target:
 
 **A — System:**
 
@@ -308,16 +292,16 @@ sudo /usr/bin/cmake --install "$OPENCV_BUILD"
 sudo ldconfig
 ```
 
-**B — Conda `vista` (currently broken; do not run):**
+**B — Python `venv` + pip:**
 
 ```bash
-# Disabled: the Conda installation path may conflict with system libraries.
-# /usr/bin/cmake --install "$OPENCV_BUILD"
+/usr/bin/cmake --install "$OPENCV_BUILD"
 ```
 
-**Never use `sudo` for option B.** Preserve
-`$OPENCV_BUILD/install_manifest.txt` to identify all files installed by this
-source build. Do not run `apt remove python3-opencv`: ROS 2 may depend on it.
+For B, keep the virtual environment activated and **never use `sudo`**.
+Preserve `$OPENCV_BUILD/install_manifest.txt` to identify all files installed
+by this source build. Do not run `apt remove python3-opencv`: ROS 2 may depend
+on it.
 
 ## 7. Verify selected Python, GPU, and video I/O
 
@@ -358,9 +342,11 @@ try:
     a.upload(img)
     b.upload(np.roll(img, 2, axis=1))
     vectors, _ = flow_engine.calc(a, b, None)
-    result = cv2.cuda_GpuMat()
-    flow_engine.convertToFloat(vectors, result)
-    assert np.isfinite(result.download()).all()
+    # calc(..., None) returns a CPU array of signed S10.5 vectors.
+    assert isinstance(vectors, np.ndarray), type(vectors)
+    assert vectors.dtype == np.int16 and vectors.ndim == 3 and vectors.shape[2] == 2
+    flow = vectors.astype(np.float32) / 32.0
+    assert flow.size and np.isfinite(flow).all()
     print('NVIDIA Optical Flow OK')
 finally:
     flow_engine.collectGarbage()
@@ -407,17 +393,19 @@ OpenCV `VideoCapture(..., CAP_GSTREAMER)` accepts a pipeline ending in an
 ### Verify VPI separately
 
 ```bash
-"$OPENCV_PYTHON" -c 'import vpi; print(vpi.__version__, vpi.__file__)'
+/usr/bin/python3 -c 'import vpi; print(vpi.__version__, vpi.__file__)'
 ```
 
 This import checks discovery only, not native-library or NumPy interoperability.
-Run a small VPI image operation before relying on the combined stack.
+The venv does not automatically include the system VPI binding. Run a small
+VPI image operation with system Python before relying on that stack.
 
 ## 8. PyCharm configuration
 
 - **System installation:** set interpreter to `/usr/bin/python3`.
-- **Conda installation (currently broken):** do not select `vista` for this
-  OpenCV build.
+- **Virtual environment:** set interpreter to
+  `$HOME/.venvs/opencv-cuda/bin/python` (or the path used for
+  `$OPENCV_VENV`).
 - Inspect `cv2.__file__` inside PyCharm, not only in a separate shell.
 - `AGENTS.md` should instruct coding agents **not** to install packages, change
   the Python interpreter, or reconfigure the system without approval.
@@ -425,7 +413,7 @@ Run a small VPI image operation before relying on the combined stack.
 ## 9. Troubleshooting and reproducibility
 
 - **Wrong Python selected:** inspect `sys.executable`, `cv2.__file__`, and the
-  CMake summary. Use separate `build-system` / `build-vista` directories.
+  CMake summary. Use separate `build-system` / `build-venv` directories.
 - **`GStreamer: NO`:** inspect APT `-dev` packages and `pkg-config` results.
   GStreamer installed in the OS does not automatically enable the OpenCV backend.
 - **Missing `nvh264dec`:** debug GStreamer `nvcodec` and NVIDIA driver; rebuilding
@@ -437,17 +425,19 @@ Run a small VPI image operation before relying on the combined stack.
   than silently changing the system CUDA symlink.
 - **NumPy ABI errors:** confirm the exact NumPy version and headers used in
   the selected Python target. Test VPI independently after changing NumPy.
-- **Conda + system GStreamer library conflicts:** inspect `ldd` on the `cv2`
-  extension and library resolution. Do not globally inject arbitrary library
-  directories through `LD_LIBRARY_PATH`.
+- **Native library conflicts:** a venv does not isolate system GStreamer,
+  GTK, or FFmpeg libraries. Inspect `ldd` on the `cv2` extension and library
+  resolution. Do not globally inject arbitrary library directories through
+  `LD_LIBRARY_PATH`.
 - **ROS regression:** system `/usr/local` OpenCV may shadow APT OpenCV in Python
-  and collide with ROS-linked native libraries. Prefer option B if isolation
-  is important. Never delete ROS/OpenCV files without checking APT ownership.
+  and collide with ROS-linked native libraries. Option B isolates Python
+  packages and installs OpenCV into its own prefix, but still uses system
+  native libraries. Never delete ROS/OpenCV files without checking APT ownership.
 - **No `libnvcuvid.so.1`:** check the driver; SDK headers/stubs do not substitute
   for runtime libraries.
 - **Cleanup:** preserve the `install_manifest.txt` for the chosen build;
-  inspect every path before removing anything. Conda/pip will not track files
-  installed directly using CMake.
+  inspect every path before removing anything. pip and APT will not track
+  files installed directly using CMake.
 
 ## References
 
