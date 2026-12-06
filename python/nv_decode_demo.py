@@ -1,7 +1,14 @@
-"""Preview a YouTube stream using OpenCV cudacodec (NVDEC)."""
+"""Preview YouTube with OpenCV NVDEC and a CUDA–OpenGL window."""
+
+# Run from the repository root. Prefer the OpenCV libraries in this venv.
+# v="$HOME/.venvs/opencv-cuda"
+# LD_LIBRARY_PATH="$v/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$v/bin/python" python/nv_decode_demo.py
+# Press S to save a PNG in snapshots/ (override with --save-dir).
+# Use --cpu-preview for the host-memory path. Press Q or Esc to stop.
 
 import argparse
 from contextlib import ExitStack
+from datetime import datetime
 import math
 from pathlib import Path
 import subprocess
@@ -9,7 +16,6 @@ import sys
 from time import monotonic
 
 import cv2
-
 
 from youtube_input import DEFAULT_URL, resolve_youtube, sabr_input
 
@@ -22,6 +28,8 @@ def main() -> None:
     parser.add_argument("--yt-dlp", default=str(Path.home() / "yt-dlp_linux"), help="Path to the SABR executable")
     parser.add_argument("--max-frames", type=int, help="Decode this many frames without opening a window")
     parser.add_argument("--fps", type=float, help="Override the source playback frame rate")
+    parser.add_argument("--cpu-preview", action="store_true", help="Download frames for a regular OpenCV window")
+    parser.add_argument("--save-dir", type=Path, default=Path("snapshots"), help="Directory for PNG snapshots taken with S")
     args = parser.parse_args()
     if args.max_frames is not None and args.max_frames < 1:
         parser.error("--max-frames must be positive")
@@ -54,9 +62,16 @@ def main() -> None:
             frame_period = 1.0 / fps
             deadline = None
             count = 0
+            displayed = None
+            displayed_number = 0
             try:
                 if preview:
-                    cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+                    flags = cv2.WINDOW_NORMAL
+                    if not args.cpu_preview:
+                        flags |= cv2.WINDOW_OPENGL
+                    cv2.namedWindow(window, flags)
+                    if not args.cpu_preview and cv2.getWindowProperty(window, cv2.WND_PROP_OPENGL) != 1:
+                        raise RuntimeError("OpenGL window unavailable. Check the OpenCV library path or use --cpu-preview.")
                 while args.max_frames is None or count < args.max_frames:
                     ok, frame = reader.nextFrame()
                     if not ok:
@@ -70,20 +85,42 @@ def main() -> None:
                     count += 1
                     if not preview:
                         continue
-                    image = frame.download()
+                    image = frame.download() if args.cpu_preview else frame
                     now = monotonic()
                     if deadline is None or now - deadline >= frame_period:
                         deadline = now
                     delay_ms = max(1, math.ceil((deadline - now) * 1000))
-                    if cv2.waitKey(delay_ms) & 0xFF in (27, ord("q")):
+                    key = cv2.waitKey(delay_ms) & 0xFF
+                    if key in (27, ord("q"), ord("Q")):
                         break
+                    if key in (ord("s"), ord("S")) and displayed is not None:
+                        # waitKey handles events for the previously displayed frame.
+                        stamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S.%f%z")
+                        snapshot = displayed if args.cpu_preview else displayed.download()
+                        height, width = snapshot.shape[:2]
+                        name = f"nvdec-saved-{stamp}-frame-{displayed_number}-{width}x{height}.png"
+                        try:
+                            args.save_dir.mkdir(parents=True, exist_ok=True)
+                            path = args.save_dir / name
+                            ok, encoded = cv2.imencode(".png", snapshot)
+                            if not ok:
+                                raise OSError("Could not encode the snapshot as PNG")
+                            with path.open("xb") as output:
+                                output.write(encoded.tobytes())
+                            print(f"Saved {path}", flush=True)
+                        except (OSError, cv2.error) as exc:
+                            print(f"Snapshot failed: {exc}", file=sys.stderr)
                     cv2.imshow(window, image)
+                    displayed = image
+                    displayed_number = count
                     deadline += frame_period
                 print(f"Decoded {count} frames")
             finally:
                 del reader
                 if preview:
                     cv2.destroyAllWindows()
+    except KeyboardInterrupt:
+        return
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"Preview failed: {exc}\n")
     except cv2.error as exc:

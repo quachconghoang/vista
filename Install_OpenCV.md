@@ -51,7 +51,7 @@ sudo apt install --no-install-recommends \
   python3-dev python3-numpy python3-venv \
   libjpeg-dev libpng-dev libtiff-dev \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
-  libgtk-3-dev libtbb-dev \
+  qtbase5-dev libqt5opengl5-dev libgl-dev libglu1-mesa-dev libtbb-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-tools gstreamer1.0-plugins-base \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
@@ -226,8 +226,9 @@ set -o pipefail
   -D PYTHON3_INCLUDE_DIR="$OPENCV_PYTHON_INCLUDE" \
   -D PYTHON3_NUMPY_INCLUDE_DIRS="$OPENCV_NUMPY_INCLUDE" \
   -D OPENCV_PYTHON3_INSTALL_PATH="$OPENCV_PYTHON_INSTALL" \
-  -D WITH_GTK=ON \
-  -D WITH_QT=OFF \
+  -D WITH_GTK=OFF \
+  -D WITH_QT=5 \
+  -D WITH_OPENGL=ON \
   -D WITH_FFMPEG=ON \
   -D WITH_GSTREAMER=ON \
   -D WITH_TBB=ON \
@@ -244,12 +245,16 @@ Do **not** proceed merely because CMake exited successfully. Check the summary:
 - `NVIDIA CUDA: YES`, correct CUDA toolkit and SM 86.
 - CUDA optical flow and `cudacodec` enabled, with codec headers/libraries found.
 - `Video I/O: FFMPEG: YES` and **`GStreamer: YES`**.
+- HighGUI uses Qt 5, with `QT OpenGL support: YES` and `OpenGL support: YES`.
+  Qt is selected because the GTK UI backend in this OpenCV source calls
+  `getMat()` in its `imshow` implementation, which cannot consume a CUDA
+  `GpuMat` directly.
 - Python interpreter, include directory, NumPy include, and installation path
   match the selected target. If any Python path is incorrect, correct it and
   configure again using that target's separate build directory.
 
 ```bash
-grep -E 'CMAKE_INSTALL_PREFIX:|OPENCV_PYTHON3_INSTALL_PATH:|WITH_GSTREAMER:|WITH_CUDA:' \
+grep -E 'CMAKE_INSTALL_PREFIX:|OPENCV_PYTHON3_INSTALL_PATH:|WITH_GSTREAMER:|WITH_CUDA:|WITH_OPENGL:|WITH_QT:' \
   "$OPENCV_BUILD/CMakeCache.txt"
 ```
 
@@ -270,9 +275,9 @@ stop and correct the Python path:
 PYTHONPATH="$OPENCV_BUILD/python_loader" "$OPENCV_PYTHON" - <<'PY'
 import cv2
 print('OpenCV:', cv2.__version__, cv2.__file__)
-print('GStreamer build info:')
+print('Video and GUI build info:')
 print('\n'.join(x for x in cv2.getBuildInformation().splitlines()
-                if 'GStreamer:' in x or 'NVIDIA CUDA:' in x))
+                if any(k in x for k in ('GStreamer:', 'NVIDIA CUDA:', 'GUI:', 'OpenGL support:'))))
 PY
 ```
 
@@ -328,6 +333,43 @@ assert np.array_equal(gpu.download(), array)
 print('CUDA upload/download OK')
 PY
 ```
+
+### HighGUI OpenGL and CUDA interop smoke test
+
+For an existing build, install the Qt/OpenGL development packages listed in
+step 1, then rerun the full configure command in step 5 for the same Python
+target. Check the Qt and OpenGL summary before rebuilding and reinstalling
+with step 6.
+
+Run this test from the graphical desktop on the RTX 3090 host. It uploads
+one synthetic image to CUDA and passes the resulting `GpuMat` directly to a
+HighGUI OpenGL window.
+
+```bash
+"$OPENCV_PYTHON" - <<'PYCODE'
+import cv2
+import numpy as np
+
+print(cv2.__version__, cv2.__file__, cv2.currentUIFramework())
+assert cv2.cuda.getCudaEnabledDeviceCount() > 0
+image = np.full((360, 640, 4), (40, 170, 230, 255), dtype=np.uint8)
+frame = cv2.cuda_GpuMat()
+frame.upload(image)
+window = 'CUDA OpenGL smoke test'
+cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_OPENGL)
+try:
+    assert cv2.getWindowProperty(window, cv2.WND_PROP_OPENGL) == 1
+    cv2.imshow(window, frame)
+    cv2.waitKey(1500)
+finally:
+    cv2.destroyWindow(window)
+PYCODE
+```
+
+A visible colored window confirms this preview path on the desktop being
+tested. The regular GStreamer OpenCV preview still downloads its frame before
+`capture.read()`. This interop test applies to frames already available as a
+`GpuMat`, such as those returned by `cudacodec.nextFrame()`.
 
 ### NVIDIA Optical Flow smoke test
 
